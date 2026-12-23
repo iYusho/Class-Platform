@@ -14,6 +14,8 @@
     "hls.js": "^1.5.13",
     "lucide-react": "^0.475.0",
     "next": "^15.5.0",
+    "p2p-media-loader-core": "^5.1.0",
+    "p2p-media-loader-hlsjs": "^5.1.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

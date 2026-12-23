@@ -1,6 +1,6 @@
 # Class-Platform 在线网课平台
 
-基于 TypeScript Monorepo 构建的现代化在线课程平台，支持 **HLS (m3u8) 自适应码率在线观看**、断点续播与学习进度追踪、讲师大文件分片上传与异步 FFmpeg 转码、带时间戳的课堂笔记/问答/评价，以及 **ITStudio IAM（Keycloak OIDC SSO）** 统一认证接入。
+基于 TypeScript Monorepo 构建的现代化在线课程平台，支持 **HLS (m3u8) 自适应码率在线观看**、**WebRTC P2P 协同分发加速（Novage `p2p-media-loader`）**、断点续播与学习进度追踪、讲师大文件分片上传与异步 FFmpeg 转码、带时间戳的课堂笔记/问答/评价，以及 **ITStudio IAM（Keycloak OIDC SSO）** 统一认证接入。
 
 ## 仓库结构
 

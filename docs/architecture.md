@@ -4,7 +4,7 @@
 
 ## 1. 技术栈选型
 
-- **前端 (`apps/web`)**：Next.js (App Router, TypeScript) + Tailwind CSS + `hls.js`（Safari 原生 HLS 兜底）
+- **前端 (`apps/web`)**：Next.js (App Router, TypeScript) + Tailwind CSS + `hls.js` + `p2p-media-loader-hlsjs`（WebRTC P2P 分片协同加速，Safari 原生 HLS 兜底）
 - **后端 API (`apps/api`)**：Fastify + TypeScript + Zod + `openid-client`
 - **异步转码 Worker (`apps/worker`)**：Node.js + BullMQ (Redis) + `ffmpeg` / `ffprobe`
 - **数据库与 ORM (`packages/db`)**：PostgreSQL 16 + Prisma

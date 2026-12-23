@@ -1,6 +1,7 @@
 "use client";
 
 import Hls from "hls.js";
+import type { HlsJsP2PEngine } from "p2p-media-loader-hlsjs";
 import {
   forwardRef,
   useCallback,
@@ -9,7 +10,7 @@ import {
   useRef,
   useState
 } from "react";
-import { AlertTriangle, Gauge, MonitorPlay, RotateCcw } from "lucide-react";
+import { AlertTriangle, Gauge, MonitorPlay, RotateCcw, Share2 } from "lucide-react";
 import { formatDuration } from "@/lib/format";
 import {
   PREFERRED_QUALITY_STORAGE_KEY,
@@ -20,6 +21,16 @@ import {
   sanitizePlaybackRate,
   sortQualityLabels
 } from "@/lib/hls";
+import {
+  computeP2PRatioPct,
+  createInitialP2PStats,
+  deriveP2PSwarmId,
+  formatBytes,
+  isP2PEnvEnabled,
+  parseTrackerList,
+  PREFERRED_P2P_STORAGE_KEY,
+  type P2PStats
+} from "@/lib/p2p";
 
 export interface HlsPlayerHandle {
   /** 跳转到指定秒数（笔记时间戳、课堂问答联动） */
@@ -66,7 +77,24 @@ const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function HlsPlayer
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const p2pEngineRef = useRef<HlsJsP2PEngine | null>(null);
   const lastReportRef = useRef(0);
+
+  const p2pEnvEnabled = isP2PEnvEnabled();
+  const [p2pEnabled, setP2pEnabled] = useState<boolean>(() => {
+    if (!p2pEnvEnabled) return false;
+    if (typeof window === "undefined") return true;
+    try {
+      return window.localStorage.getItem(PREFERRED_P2P_STORAGE_KEY) !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const p2pEnabledRef = useRef(p2pEnabled);
+  p2pEnabledRef.current = p2pEnabled;
+
+  const [p2pMode, setP2pMode] = useState<"p2p" | "native" | "http">("http");
+  const [p2pStats, setP2pStats] = useState<P2PStats>(() => createInitialP2PStats());
 
   const [levels, setLevels] = useState<QualityLevel[]>([]);
   const [activeQuality, setActiveQuality] = useState<string>("auto");
@@ -111,7 +139,7 @@ const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function HlsPlayer
     onProgress?.(video.currentTime, Number.isFinite(video.duration) ? video.duration : 0);
   }, [onProgress]);
 
-  // ---- 播放器初始化（hls.js / 原生兜底）----
+  // ---- 播放器初始化（hls.js + Novage P2P Media Loader / 原生兜底）----
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !src) return;
@@ -119,8 +147,22 @@ const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function HlsPlayer
     setError(null);
     setLevels([]);
     setActiveQuality("auto");
+    setP2pStats(createInitialP2PStats());
 
     let destroyed = false;
+    let flushTimer: number | null = null;
+    const activePeers = new Set<string>();
+    const statsBuffer: P2PStats = createInitialP2PStats();
+
+    const scheduleStatsFlush = () => {
+      if (flushTimer !== null || destroyed) return;
+      flushTimer = window.setTimeout(() => {
+        flushTimer = null;
+        if (!destroyed) {
+          setP2pStats({ ...statsBuffer });
+        }
+      }, 400);
+    };
 
     function applyPreferredQuality(available: QualityLevel[]) {
       let preferred: string | null = null;
@@ -140,13 +182,96 @@ const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function HlsPlayer
       }
     }
 
-    if (Hls.isSupported()) {
-      const hls = new Hls({
-        enableWorker: true,
-        // ABR 开启（默认策略：根据带宽与缓冲自适应）
-        abrEwmaDefaultEstimate: 1_000_000,
-        maxBufferLength: 30
-      });
+    const setupHls = async () => {
+      if (!Hls.isSupported()) {
+        if (video.canPlayType("application/vnd.apple.mpegurl")) {
+          // Safari / iOS 原生 HLS 兜底（不支持 MSE/P2P 注入）
+          setP2pMode("native");
+          video.src = src;
+          void video.play().catch(() => undefined);
+        } else {
+          const message = "当前浏览器不支持 HLS 播放，请使用最新版 Chrome / Edge / Safari";
+          setError(message);
+          onError?.(message);
+        }
+        return;
+      }
+
+      const canUseWebRtc = typeof RTCPeerConnection !== "undefined" && p2pEnvEnabled;
+      let hls: Hls;
+
+      if (canUseWebRtc) {
+        try {
+          const { HlsJsP2PEngine } = await import("p2p-media-loader-hlsjs");
+          if (destroyed) return;
+
+          const HlsWithP2P = HlsJsP2PEngine.injectMixin(Hls);
+          const customTrackers = parseTrackerList(process.env.NEXT_PUBLIC_P2P_TRACKERS);
+          const initialP2PActive = p2pEnabledRef.current;
+
+          const p2pHls = new HlsWithP2P({
+            enableWorker: true,
+            abrEwmaDefaultEstimate: 1_000_000,
+            maxBufferLength: 30,
+            p2p: {
+              core: {
+                swarmId: ({ requestedUrl }) => deriveP2PSwarmId(requestedUrl),
+                isP2PDisabled: !initialP2PActive,
+                isP2PUploadDisabled: !initialP2PActive,
+                ...(customTrackers ? { announceTrackers: customTrackers } : {})
+              },
+              onHlsJsCreated: (createdHls) => {
+                p2pEngineRef.current = createdHls.p2pEngine;
+                createdHls.p2pEngine.addEventListener("onPeerConnect", ({ peerId }) => {
+                  activePeers.add(peerId);
+                  statsBuffer.peersCount = activePeers.size;
+                  scheduleStatsFlush();
+                });
+                createdHls.p2pEngine.addEventListener("onPeerClose", ({ peerId }) => {
+                  activePeers.delete(peerId);
+                  statsBuffer.peersCount = activePeers.size;
+                  scheduleStatsFlush();
+                });
+                createdHls.p2pEngine.addEventListener("onChunkDownloaded", (bytesLength, downloadSource) => {
+                  if (downloadSource === "p2p") statsBuffer.p2pBytes += bytesLength;
+                  else statsBuffer.httpBytes += bytesLength;
+                  scheduleStatsFlush();
+                });
+                createdHls.p2pEngine.addEventListener("onChunkUploaded", (bytesLength) => {
+                  statsBuffer.uploadedBytes += bytesLength;
+                  scheduleStatsFlush();
+                });
+              }
+            }
+          });
+          hls = p2pHls;
+          setP2pMode("p2p");
+        } catch {
+          if (destroyed) return;
+          p2pEngineRef.current = null;
+          setP2pMode("http");
+          hls = new Hls({
+            enableWorker: true,
+            abrEwmaDefaultEstimate: 1_000_000,
+            maxBufferLength: 30
+          });
+        }
+      } else {
+        p2pEngineRef.current = null;
+        setP2pMode("http");
+        hls = new Hls({
+          enableWorker: true,
+          abrEwmaDefaultEstimate: 1_000_000,
+          maxBufferLength: 30
+        });
+      }
+
+      if (destroyed) {
+        hls.destroy();
+        p2pEngineRef.current = null;
+        return;
+      }
+
       hlsRef.current = hls;
       hls.attachMedia(video);
       hls.loadSource(src);
@@ -185,25 +310,21 @@ const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function HlsPlayer
         setError(message);
         onError?.(message);
       });
-    } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
-      // Safari / iOS 原生 HLS 兜底
-      video.src = src;
-      void video.play().catch(() => undefined);
-    } else {
-      const message = "当前浏览器不支持 HLS 播放，请使用最新版 Chrome / Edge / Safari";
-      setError(message);
-      onError?.(message);
-    }
+    };
+
+    void setupHls();
 
     return () => {
       destroyed = true;
+      if (flushTimer !== null) window.clearTimeout(flushTimer);
+      p2pEngineRef.current = null;
       hlsRef.current?.destroy();
       hlsRef.current = null;
       video.removeAttribute("src");
       video.load();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [src]);
+  }, [src, p2pEnvEnabled]);
 
   // ---- 断点续播 / 倍速恢复 / 媒体事件 ----
   useEffect(() => {
@@ -331,9 +452,28 @@ const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function HlsPlayer
     }
   }, []);
 
+  const toggleP2P = useCallback(() => {
+    setP2pEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(PREFERRED_P2P_STORAGE_KEY, String(next));
+      } catch {
+        // ignore
+      }
+      p2pEngineRef.current?.applyDynamicConfig({
+        core: {
+          isP2PDisabled: !next,
+          isP2PUploadDisabled: !next
+        }
+      });
+      return next;
+    });
+  }, []);
+
   const sortedLevelLabels = sortQualityLabels(levels.map((l) => l.label));
   const availableQualities = ["auto", ...sortedLevelLabels];
   const levelByLabel = new Map(levels.map((l) => [l.label, l]));
+  const p2pRatioPct = computeP2PRatioPct(p2pStats);
 
   return (
     <div ref={wrapperRef} className={`relative overflow-hidden bg-slate-950 ${className}`}>
@@ -346,8 +486,23 @@ const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function HlsPlayer
         onSeeked={reportThrottled}
       />
 
-      {/* 控制浮层：清晰度 / 倍速 */}
+      {/* 控制浮层：P2P 加速开关 / 清晰度 / 倍速 */}
       <div className="pointer-events-none absolute right-3 top-3 z-10 flex items-center gap-2">
+        {p2pMode === "p2p" && (
+          <button
+            type="button"
+            onClick={toggleP2P}
+            className={`pointer-events-auto flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs backdrop-blur transition ${
+              p2pEnabled
+                ? "bg-emerald-600/80 text-white hover:bg-emerald-600"
+                : "bg-black/55 text-slate-300 hover:bg-black/75"
+            }`}
+            title="开启或关闭 WebRTC P2P 分片共享加速"
+          >
+            <Share2 className="h-3.5 w-3.5" />
+            {p2pEnabled ? `P2P (${p2pStats.peersCount})` : "P2P 已关"}
+          </button>
+        )}
         <div className="pointer-events-auto group relative">
           <button
             className="flex items-center gap-1 rounded-lg bg-black/55 px-2.5 py-1.5 text-xs text-white backdrop-blur hover:bg-black/75"
@@ -426,6 +581,36 @@ const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function HlsPlayer
             <RotateCcw className="h-4 w-4" />
             刷新重试
           </button>
+        </div>
+      )}
+
+      {/* P2P 传输状态条 */}
+      {p2pMode === "p2p" && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 bg-slate-900/95 px-3 py-1.5 text-[11px] text-slate-300">
+          <div className="flex items-center gap-2">
+            <span
+              className={`inline-block h-2 w-2 rounded-full ${
+                !p2pEnabled
+                  ? "bg-slate-500"
+                  : p2pStats.peersCount > 0
+                    ? "bg-emerald-400"
+                    : "bg-amber-400"
+              }`}
+            />
+            <span>
+              {!p2pEnabled
+                ? "P2P 加速已关闭 · 纯 HTTP 回源"
+                : p2pStats.peersCount > 0
+                  ? `P2P 加速中 · 已连接 ${p2pStats.peersCount} 个节点`
+                  : "P2P 待命（0 节点）· HTTP 回源"}
+            </span>
+          </div>
+          <div className="flex items-center gap-3 text-slate-400">
+            <span>P2P 节省 {p2pRatioPct}%</span>
+            <span>P2P {formatBytes(p2pStats.p2pBytes)}</span>
+            <span>HTTP {formatBytes(p2pStats.httpBytes)}</span>
+            <span>共享上传 {formatBytes(p2pStats.uploadedBytes)}</span>
+          </div>
         </div>
       )}
 
