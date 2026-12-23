@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+.next/
+out/
+coverage/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Local media / temp artifacts
+tmp/
+.local-storage/
+test-videos/*.mp4
+
+# Logs & OS
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

@@ -1,0 +1,29 @@
+{
+  "name": "class-platform",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Online course platform with HLS adaptive bitrate streaming, ITStudio IAM OIDC SSO, and instructor studio",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:api": "npm run dev --workspace=@class-platform/api",
+    "dev:worker": "npm run dev --workspace=@class-platform/worker",
+    "dev:web": "npm run dev --workspace=@class-platform/web",
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "db:generate": "npm run generate --workspace=@class-platform/db",
+    "db:push": "npm run push --workspace=@class-platform/db",
+    "db:migrate": "npm run migrate --workspace=@class-platform/db",
+    "db:seed": "npm run seed --workspace=@class-platform/db"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "typescript": "^5.7.3"
+  }
+}
