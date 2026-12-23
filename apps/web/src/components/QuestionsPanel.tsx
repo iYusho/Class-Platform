@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { CheckCircle2, CornerDownRight, Loader2, MessageSquarePlus, PlusCircle, Send } from "lucide-react";
-import { apiGet, apiPost, ApiError } from "@/lib/api";
+import { apiGet, apiPatch, apiPost, ApiError } from "@/lib/api";
 import { formatDuration, formatRelativeTime } from "@/lib/format";
 import { useSession } from "@/lib/session";
 import Avatar from "@/components/Avatar";
@@ -95,7 +95,7 @@ export default function QuestionsPanel({ lessonId, canAsk, isModerator, getCurre
   async function acceptAnswer(questionId: string, answerId: string) {
     setError(null);
     try {
-      await apiPost(`/api/questions/${questionId}/answers/${answerId}/accept`);
+      await apiPatch(`/api/questions/${questionId}/answers/${answerId}/accept`);
       await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "采纳失败");

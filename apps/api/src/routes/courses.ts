@@ -108,11 +108,14 @@ export async function courseRoutes(
   app.get("/api/courses/:slug", async (request) => {
     const { slug } = request.params as { slug: string };
     const course = await findCourseByIdOrSlug(prisma, slug);
-    if (!course || course.status !== "PUBLISHED") {
+    const user = await getOptionalUser(request, prisma, env);
+    const isOwnerOrAdmin =
+      user !== null && (user.role === "ADMIN" || course?.instructorId === user.id);
+
+    if (!course || (course.status !== "PUBLISHED" && !isOwnerOrAdmin)) {
       throw AppError.notFound("课程不存在或未发布");
     }
 
-    const user = await getOptionalUser(request, prisma, env);
     const enrollment = user
       ? await prisma.enrollment.findUnique({
           where: { userId_courseId: { userId: user.id, courseId: course.id } }
